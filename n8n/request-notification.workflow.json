@@ -1,0 +1,53 @@
+{
+  "name": "LendLoop - Request Notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-request-event",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Convex Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst secret = $env.N8N_WEBHOOK_SECRET;\nif (!secret) throw new Error('N8N_WEBHOOK_SECRET is not configured');\n\nconst item = $input.first().json;\nconst headers = item.headers || {};\nconst sig = (headers['x-lendloop-signature'] || '').replace(/^sha256=/i, '').trim().toLowerCase();\nconst ts = headers['x-lendloop-timestamp'] || '';\n\nconst tsNum = Number(ts);\nif (!Number.isFinite(tsNum) || Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300) {\n  throw new Error('Expired or invalid webhook timestamp');\n}\n\nconst rawBody = JSON.stringify(item.body);\nconst expected = crypto.createHmac('sha256', secret).update(`${ts}.${rawBody}`).digest('hex').toLowerCase();\n\nif (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {\n  throw new Error('Invalid HMAC signature');\n}\n\nconst b = item.body;\nreturn [{\n  json: {\n    eventType: b.eventType,\n    loanId: b.loanId,\n    toolName: b.toolName,\n    status: b.status,\n    recipientName: b.recipientName,\n    recipientEmail: b.recipientEmail,\n    startDate: b.startDate,\n    endDate: b.endDate,\n    notificationText: `[LendLoop] Hi ${b.recipientName}, update on \"${b.toolName}\": status is now ${b.status} (${b.startDate} to ${b.endDate}).`\n  }\n}];"
+      },
+      "id": "verify-hmac",
+      "name": "Verify HMAC Signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconsole.log('LendLoop Notification:', JSON.stringify({\n  to: data.recipientEmail,\n  eventType: data.eventType,\n  loanId: data.loanId,\n  message: data.notificationText\n}));\nreturn [{ json: { ok: true, deliveredTo: data.recipientEmail, eventType: data.eventType } }];"
+      },
+      "id": "send-notification",
+      "name": "Send Notification (Log / Email)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 300],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Convex Webhook Trigger": {
+      "main": [[{ "node": "Verify HMAC Signature", "type": "main", "index": 0 }]]
+    },
+    "Verify HMAC Signature": {
+      "main": [[{ "node": "Send Notification (Log / Email)", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LendLoop - Error Handler"
+  }
+}
